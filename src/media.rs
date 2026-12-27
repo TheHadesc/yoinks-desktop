@@ -1,9 +1,9 @@
+use crate::tools::Tools;
 use async_channel::Sender;
 use image::RgbaImage;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    env,
     io::{BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
@@ -19,22 +19,15 @@ pub struct Clip {
     pub choices: Vec<(String, String, String)>,
 }
 pub enum Event {
+    Prepared(Tools),
     Ready(Clip),
     Progress(f32, String),
     Done(PathBuf),
     Failed(String),
 }
 
-fn binary() -> PathBuf {
-    let exe = env::current_exe().unwrap().with_file_name("yt-dlp.exe");
-    if exe.exists() {
-        exe
-    } else {
-        PathBuf::from("yt-dlp.exe")
-    }
-}
-fn command() -> Command {
-    let mut cmd = Command::new(binary());
+fn command(tools: &Tools) -> Command {
+    let mut cmd = Command::new(&tools.yt);
     cmd.env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1")
         .creation_flags(0x08000000)
@@ -48,20 +41,19 @@ fn command() -> Command {
             "--no-warnings",
             "--socket-timeout",
             "15",
+            "--no-js-runtimes",
             "--js-runtimes",
-            "node",
-        ]);
-    let ff = Path::new(r"C:\Program Files\Virtual Desktop Streamer");
-    if ff.join("ffmpeg.exe").is_file() && ff.join("ffprobe.exe").is_file() {
-        cmd.arg("--ffmpeg-location").arg(ff);
-    }
+            &tools.runtime,
+        ])
+        .arg("--ffmpeg-location")
+        .arg(&tools.ff);
     cmd
 }
-pub fn update() {
-    let path = binary();
-    if !path.is_absolute() {
+pub fn update(tools: &Tools) {
+    if !tools.managed {
         return;
     }
+    let path = &tools.yt;
     let stamp = path.with_file_name(".update-check");
     if stamp
         .metadata()
@@ -72,7 +64,7 @@ pub fn update() {
     {
         return;
     }
-    if command()
+    if command(tools)
         .arg("-U")
         .output()
         .is_ok_and(|o| o.status.success())
@@ -150,12 +142,16 @@ fn thumbnail(url: &str) -> Option<RgbaImage> {
 fn error(e: impl ToString) -> String {
     e.to_string()
 }
-pub fn inspect(url: &str) -> Result<Event, String> {
+fn validate(url: &str) -> Result<(), String> {
     let parsed = reqwest::Url::parse(url).map_err(|_| "Geçerli bir bağlantı yapıştır.")?;
     if !matches!(parsed.scheme(), "http" | "https") || url.chars().any(char::is_whitespace) {
         return Err("Tek bir HTTP veya HTTPS bağlantısı yapıştır.".into());
     }
-    let out = command()
+    Ok(())
+}
+pub fn inspect(tools: &Tools, url: &str) -> Result<Event, String> {
+    validate(url)?;
+    let out = command(tools)
         .args(["-J", "--", url])
         .output()
         .map_err(|e| format!("yt-dlp açılamadı. {e}"))?;
@@ -184,12 +180,13 @@ pub fn inspect(url: &str) -> Result<Event, String> {
     }))
 }
 pub fn download(
+    tools: &Tools,
     metadata: &[u8],
     format: &str,
     dir: &Path,
     tx: &Sender<Event>,
 ) -> Result<Event, String> {
-    let mut cmd = command();
+    let mut cmd = command(tools);
     if format.is_empty() {
         cmd.args([
             "-f",
@@ -284,23 +281,24 @@ mod tests {
         assert_eq!(c[0].1, "≈ 6.0 MB");
         assert_eq!(c[1].0, "720p");
         assert!(c[2].2.is_empty());
-        assert!(inspect("file:///C:/").is_err());
+        assert!(validate("file:///C:/").is_err());
     }
 
     #[test]
     #[ignore = "requires local HTTP fixture and media tools"]
     fn local_media() {
-        let url = env::var("YOINKS_TEST_URL").unwrap();
-        let dir = env::current_dir()
+        let tools = crate::tools::prepare(|_| {}).unwrap();
+        let url = std::env::var("YOINKS_TEST_URL").unwrap();
+        let dir = std::env::current_dir()
             .unwrap()
             .join("target")
             .join(format!("media-{}", std::process::id()));
-        let Event::Ready(c) = inspect(&url).unwrap() else {
+        let Event::Ready(c) = inspect(&tools, &url).unwrap() else {
             panic!()
         };
         let (tx, rx) = async_channel::unbounded();
         for f in [&c.choices[0].2, ""] {
-            let Event::Done(p) = download(&c.metadata, f, &dir, &tx).unwrap() else {
+            let Event::Done(p) = download(&tools, &c.metadata, f, &dir, &tx).unwrap() else {
                 panic!()
             };
             assert_eq!(

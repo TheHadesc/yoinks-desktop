@@ -12,7 +12,21 @@ Copy a video link, press **Ctrl+V**, then pick a resolution or **MP3**. Yoinks D
 
 [yt-dlp](https://github.com/yt-dlp/yt-dlp) reads the video information and downloads the media. Yoinks reuses the first lookup when you select a format. FFmpeg handles merging and audio conversion on your PC.
 
-There is no Yoinks backend. Your PC connects directly to the source site and its media and thumbnail hosts. When yt-dlp.exe is next to the app, Yoinks also runs its built-in update check on launch, skipping checks for 24 hours after a successful one. A copy on PATH is left unchanged.
+There is no Yoinks backend. Your PC connects directly to the source site and its media and thumbnail hosts. Setup and update checks contact GitHub.
+
+## Download and first launch
+
+Download [yoinks.exe for Windows x64](https://github.com/TheHadesc/yoinks-desktop/releases/latest/download/yoinks.exe) and run it from a folder you trust. The executable is unsigned. Use a current Windows 10 or 11 installation with the Windows archive tool (`tar.exe`).
+
+Yoinks checks its per-user folder and PATH before downloading missing tools. It can also reuse yt-dlp and a matching FFmpeg/FFprobe pair beside the app, or the pair in the default Virtual Desktop Streamer directory.
+
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp/releases/latest) handles video metadata and downloads.
+- [FFmpeg and FFprobe](https://github.com/yt-dlp/FFmpeg-Builds/releases/latest) handle merging and audio conversion.
+- [Deno](https://github.com/denoland/deno/releases/latest) is downloaded when neither Deno 2.3+ nor Node.js 22+ is detected for [JavaScript support](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
+
+A clean first launch downloads about 276 MB with the versions tested. Package sizes change. Yoinks checks each download against the file size and SHA-256 digest published by GitHub before installing it in `%LOCALAPPDATA%\Yoinks\bin`. It does not change your system PATH or require administrator privileges. If setup fails, check your connection and click **Tekrar dene** to retry.
+
+Only the managed yt-dlp copy gets automatic update checks. A successful check skips the next 24 hours. Other tools are reused on subsequent launches. To remove the app and its managed tools, close Yoinks and remove the executable and its per-user tools folder.
 
 ## Build on Windows x64
 
@@ -26,10 +40,6 @@ cargo build --release --locked
 
 The default output is `target\release\yoinks.exe`. The source repository does not bundle executables.
 
-- Download the official [yt-dlp.exe for Windows x64](https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe) alongside the app, or make it available on PATH.
-- Make [FFmpeg and FFprobe](https://ffmpeg.org/download.html) available on PATH for MP3 conversion and merging separate audio and video streams. If both are present in the default Virtual Desktop Streamer directory, this build uses those copies first.
-- For YouTube, see [yt-dlp's JavaScript runtime guide](https://github.com/yt-dlp/yt-dlp/wiki/EJS). Yoinks enables Node.js support.
-
 ## Use
 
 1. Launch `yoinks.exe` and copy a single video URL.
@@ -41,7 +51,10 @@ Download only media you have permission to save. Sites may require sign-in or ve
 
 ## Tests
 
-Run `cargo test --release --locked` for the format selection test. For the optional end-to-end test, make yt-dlp, FFmpeg and FFprobe available on PATH and serve a short MP4 with audio on localhost. Set `YOINKS_TEST_URL` to its direct HTTP URL, then run `cargo test --release --locked -- --include-ignored`. Test files go under `target`.
+Run `cargo test --release --locked` for offline tests. Two optional tests are available.
+
+- `cargo test --release --locked clean_install -- --ignored` downloads the tools into a temporary directory, runs each binary and verifies that the next check reuses them.
+- `cargo test --release --locked local_media -- --ignored` checks video and MP3 output. Set `YOINKS_TEST_URL` to a locally served MP4 with sound. This test runs normal dependency setup. Outputs go under `target`.
 
 ## Credits
 

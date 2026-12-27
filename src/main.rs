@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod media;
+mod tools;
 use gpui::{ImageSource, prelude::*, *};
 use gpui_platform_windows::WindowsPlatform;
 use media::{Clip, Event};
@@ -48,6 +49,7 @@ fn button(id: &'static str, label: &str, primary: bool) -> Stateful<Div> {
         .child(label.to_owned())
 }
 struct Yoinks {
+    tools: Option<tools::Tools>,
     focus: FocusHandle,
     logo: Arc<RenderImage>,
     icon: Arc<RenderImage>,
@@ -67,6 +69,10 @@ impl Yoinks {
         if self.busy {
             return;
         }
+        if self.tools.is_none() {
+            self.run(cx);
+            return;
+        }
         self.url = cx
             .read_from_clipboard()
             .and_then(|c| c.text())
@@ -83,6 +89,7 @@ impl Yoinks {
         if self.busy {
             return;
         }
+        let tools = self.tools.clone();
         let url = self.url.clone();
         let format = self
             .clip
@@ -93,7 +100,9 @@ impl Yoinks {
         self.busy = true;
         self.failed = false;
         self.percent = 0.;
-        self.message = if format.is_some() {
+        self.message = if tools.is_none() {
+            "Araçlar kontrol ediliyor…"
+        } else if format.is_some() {
             "İndirme başlıyor…"
         } else {
             "Video bilgileri alınıyor…"
@@ -102,9 +111,14 @@ impl Yoinks {
         cx.notify();
         let (tx, rx) = async_channel::unbounded();
         std::thread::spawn(move || {
-            let result = match format {
-                Some((info, f)) => media::download(&info, &f, &dir, &tx),
-                None => media::inspect(&url),
+            let result = match (tools, format) {
+                (None, _) => tools::prepare(|msg| {
+                    let _ = tx.send_blocking(Event::Progress(0., msg));
+                })
+                .map(Event::Prepared)
+                .map_err(|e| format!("{e:#}")),
+                (Some(tools), Some((info, f))) => media::download(&tools, &info, &f, &dir, &tx),
+                (Some(tools), None) => media::inspect(&tools, &url),
             };
             let _ = tx.send_blocking(result.unwrap_or_else(Event::Failed));
         });
@@ -114,6 +128,11 @@ impl Yoinks {
                     .update(cx, |s, cx| {
                         s.busy = false;
                         match event {
+                            Event::Prepared(tools) => {
+                                s.tools = Some(tools.clone());
+                                s.message.clear();
+                                std::thread::spawn(move || media::update(&tools));
+                            }
                             Event::Ready(mut clip) => {
                                 s.cover = clip.cover.take().map(picture);
                                 s.clip = Some(clip);
@@ -290,7 +309,13 @@ impl Render for Yoinks {
                 .child(
                     button(
                         "paste",
-                        if self.busy {
+                        if self.tools.is_none() {
+                            if self.busy {
+                                "Hazırlanıyor…"
+                            } else {
+                                "Tekrar dene"
+                            }
+                        } else if self.busy {
                             "Bağlantı inceleniyor…"
                         } else {
                             "Bağlantı yapıştır    Ctrl + V"
@@ -419,7 +444,6 @@ impl Render for Yoinks {
     }
 }
 fn main() {
-    std::thread::spawn(media::update);
     Application::with_platform(Rc::new(WindowsPlatform::new(false).unwrap())).run(|cx| {
         let bounds = Bounds::centered(None, size(px(560.), px(560.)), cx);
         let task = cx.open_window(
@@ -437,7 +461,8 @@ fn main() {
                 cx.new(|cx| {
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);
-                    Yoinks {
+                    let mut app = Yoinks {
+                        tools: None,
                         focus,
                         logo: logo(include_bytes!("../logo.svg")),
                         icon: logo(include_bytes!("../yoinks.svg")),
@@ -452,7 +477,9 @@ fn main() {
                         message: String::new(),
                         done: None,
                         failed: false,
-                    }
+                    };
+                    app.run(cx);
+                    app
                 })
             },
         );
